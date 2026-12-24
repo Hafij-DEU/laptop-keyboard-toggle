@@ -10,8 +10,11 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
+using System.Net;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -25,13 +28,13 @@ using Microsoft.Win32;
 
 static class ShiftFix
 {
-    public const string Version = "1.3.0";
+    public const string Version = "1.4.0";
     const double StuckAfter = 4.0;      // seconds Shift down and keyboard silent
     const double RepeatWindow = 60.0;   // stuck again within this -> warn
     const int VK_LSHIFT = 0xA0, VK_RSHIFT = 0xA1;
     const string AppName = "ShiftFix";
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-    const string SettingsKey = @"Software\ShiftFix";
+    public const string SettingsKey = @"Software\ShiftFix";
 
     static readonly Stopwatch Clock = Stopwatch.StartNew();
     static double lastPhysicalKey = 0;   // seconds on Clock
@@ -66,6 +69,8 @@ static class ShiftFix
 
             BuildTray();
             Log("started");
+            DeviceCount.Start();
+            if (WhatsNew.Due()) WhatsNew.Open();
 
             var timer = new System.Windows.Forms.Timer { Interval = 500 };
             timer.Tick += (s, e) => Check();
@@ -166,14 +171,19 @@ static class ShiftFix
         releaseItem.Click += (s, e) => { Release(true, true); Log("released by hand"); };
         startupItem = new ToolStripMenuItem("Start with Windows") { Checked = IsStartup(), CheckOnClick = true };
         startupItem.CheckedChanged += (s, e) => SetStartup(startupItem.Checked);
+        var countItem = new ToolStripMenuItem("Count this device") { Checked = DeviceCount.Enabled, CheckOnClick = true };
+        countItem.ToolTipText = DeviceCount.Hint;
+        countItem.CheckedChanged += (s, e) => DeviceCount.Enabled = countItem.Checked;
+        var newsItem = new ToolStripMenuItem("What's new");
+        newsItem.Click += (s, e) => WhatsNew.Open();
         var logItem = new ToolStripMenuItem("Open log");
         logItem.Click += (s, e) => { if (File.Exists(logPath)) Process.Start("notepad.exe", "\"" + logPath + "\""); };
         var exitItem = new ToolStripMenuItem("Exit");
         exitItem.Click += (s, e) => Application.Exit();
 
         menu.Items.AddRange(new ToolStripItem[] {
-            statusItem, new ToolStripSeparator(), enabledItem, releaseItem, startupItem,
-            new ToolStripSeparator(), logItem, exitItem });
+            statusItem, new ToolStripSeparator(), enabledItem, releaseItem, startupItem, countItem,
+            new ToolStripSeparator(), newsItem, logItem, exitItem });
 
         tray = new NotifyIcon { Icon = MakeIcon(), ContextMenuStrip = menu, Visible = true };
         tray.DoubleClick += (s, e) => enabledItem.Checked = !enabledItem.Checked;
@@ -192,7 +202,7 @@ static class ShiftFix
         tray.ShowBalloonTip(4000, "ShiftFix", text, icon);
     }
 
-    static Icon MakeIcon()
+    public static Icon MakeIcon()
     {
         var bmp = new Bitmap(32, 32);
         using (var g = Graphics.FromImage(bmp))
@@ -271,4 +281,222 @@ static class ShiftFix
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vKey);
     [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint n, INPUT[] inputs, int size);
     [DllImport("kernel32.dll")] static extern IntPtr GetModuleHandle(string name);
+}
+
+// Counts this device once a day, so the developer knows how many devices use the app. It sends the app's
+// name, its version, the system and a code. The code is a hash of the app, the month and the device's own
+// machine number: the same all month and another one next month. The machine number never leaves the device.
+static class DeviceCount
+{
+    public const string Hint = "Once a day, tells the developer that one more device uses this app. It sends the version,\n"
+        + "the system and a code that changes every month, no name and no files.";
+    const string App = "keyboard-toggle";
+    const string Server = "https://app-counter.hafijbd.workers.dev/v1/count";
+    const long FirstWait = 24 * 3600;    // a new device waits, so that it can be turned off before anything is sent
+    static System.Threading.Timer timer; // kept alive for the GC
+
+    static string Get(string name)
+    {
+        using (var k = Registry.CurrentUser.CreateSubKey(ShiftFix.SettingsKey))
+            return Convert.ToString(k.GetValue(name)) ?? "";
+    }
+
+    static void Set(string name, string value)
+    {
+        using (var k = Registry.CurrentUser.CreateSubKey(ShiftFix.SettingsKey))
+            k.SetValue(name, value);
+    }
+
+    public static bool Enabled
+    {
+        get { return Get("CountDevice") != "off"; }
+        set { Set("CountDevice", value ? "on" : "off"); }
+    }
+
+    // Looks a few seconds from now and then every hour.
+    public static void Start()
+    {
+        timer = new System.Threading.Timer(s =>
+        {
+            try { Tick(); }
+            catch (Exception) { } // offline: the next look tries again
+        }, null, 10000, 3600 * 1000);
+    }
+
+    static void Tick()
+    {
+        if (!Enabled) return;
+        DateTime utc = DateTime.UtcNow;
+        long now = (long)(utc - new DateTime(1970, 1, 1)).TotalSeconds, since;
+        if (!long.TryParse(Get("CountSince"), out since))
+        {
+            Set("CountSince", now.ToString());
+            return;
+        }
+        if (now >= since && now - since < FirstWait) return;
+        string day = utc.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+        if (Get("CountDay") == day) return;
+        string machine = null;
+        using (var hklm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+        using (var k = hklm.OpenSubKey(@"SOFTWARE\Microsoft\Cryptography"))
+            if (k != null) machine = k.GetValue("MachineGuid") as string;
+        if (string.IsNullOrEmpty(machine)) return;
+        string code;
+        using (var sha = SHA256.Create())
+            code = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(App + "|" + day.Substring(0, 7) + "|" + machine)))
+                .Replace("-", "").ToLowerInvariant();
+        byte[] body = Encoding.UTF8.GetBytes("{\"app\":\"" + App + "\",\"version\":\"" + ShiftFix.Version
+            + "\",\"os\":\"windows\",\"code\":\"" + code + "\"}");
+        ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; // TLS 1.2
+        var request = (HttpWebRequest)WebRequest.Create(Server);
+        request.Method = "POST";
+        request.ContentType = "application/json";
+        request.UserAgent = "device-count";
+        request.Timeout = 20000;
+        using (var stream = request.GetRequestStream()) stream.Write(body, 0, body.Length);
+        using (var answer = (HttpWebResponse)request.GetResponse())
+            if (answer.StatusCode == HttpStatusCode.NoContent) Set("CountDay", day);
+    }
+}
+
+// "What's new": one card per release from changelog.txt, which is built into the exe. It opens once after an
+// update and any time from the tray menu. The newest release's changes carry a red NEW tag for three days.
+class WhatsNew : Form
+{
+    static WhatsNew open;
+    static readonly Color Accent = Color.FromArgb(53, 132, 228);
+    readonly Color back, card, text;
+
+    // True once for every version.
+    public static bool Due()
+    {
+        using (var k = Registry.CurrentUser.CreateSubKey(ShiftFix.SettingsKey))
+        {
+            if ((k.GetValue("LastSeenVersion") as string) == ShiftFix.Version) return false;
+            k.SetValue("LastSeenVersion", ShiftFix.Version);
+            k.SetValue("VersionSeenAt", DateTime.UtcNow.Ticks.ToString());
+            return true;
+        }
+    }
+
+    static bool Tagged()
+    {
+        long ticks;
+        using (var k = Registry.CurrentUser.CreateSubKey(ShiftFix.SettingsKey))
+            if (!long.TryParse(k.GetValue("VersionSeenAt") as string, out ticks)) return false;
+        double days = TimeSpan.FromTicks(DateTime.UtcNow.Ticks - ticks).TotalDays;
+        return days >= 0 && days < 3;
+    }
+
+    public static void Open()
+    {
+        if (open == null)
+        {
+            open = new WhatsNew();
+            open.FormClosed += (s, e) => open = null;
+            open.Show();
+        }
+        open.Activate();
+    }
+
+    static bool DarkWindows()
+    {
+        using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"))
+            return k != null && Convert.ToInt32(k.GetValue("AppsUseLightTheme", 1)) == 0;
+    }
+
+    WhatsNew()
+    {
+        bool dark = DarkWindows();
+        back = dark ? Color.FromArgb(32, 32, 36) : Color.FromArgb(246, 247, 250);
+        card = dark ? Color.FromArgb(46, 46, 52) : Color.White;
+        text = dark ? Color.White : Color.FromArgb(28, 28, 32);
+        Text = "What's new in ShiftFix";
+        Icon = ShiftFix.MakeIcon();
+        Font = new Font("Segoe UI", 9.75f);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        BackColor = back;
+        ForeColor = text;
+        ClientSize = new Size(480, 460);
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = MinimizeBox = false;
+        StartPosition = FormStartPosition.CenterScreen;
+
+        var list = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true,
+            Padding = new Padding(14)
+        };
+        Controls.Add(list);
+        bool latest = true, tags = Tagged();
+        FlowLayoutPanel rows = null;
+        int shown = 0;
+        foreach (string line in ReadLines())
+        {
+            if (line.StartsWith("# "))
+            {
+                if (++shown > 4) break;
+                latest = shown == 1;
+                rows = AddCard(list, line.Substring(2).Split(' '), latest);
+            }
+            else if (rows != null && line.Contains(": "))
+                AddChange(rows, line.Substring(0, line.IndexOf(": ")), line.Substring(line.IndexOf(": ") + 2), latest && tags);
+        }
+    }
+
+    static string[] ReadLines()
+    {
+        using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("changelog.txt"))
+        using (var reader = new StreamReader(stream, Encoding.UTF8))
+            return reader.ReadToEnd().Replace("\r", "").Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries);
+    }
+
+    FlowLayoutPanel Column(Color color, Padding padding)
+    {
+        return new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, BackColor = color, Padding = padding,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink, Margin = new Padding(0, 0, 0, 10), MinimumSize = new Size(425, 0)
+        };
+    }
+
+    FlowLayoutPanel AddCard(FlowLayoutPanel list, string[] head, bool expanded)
+    {
+        var panel = Column(card, new Padding(14, 12, 14, 12));
+        var rows = Column(card, new Padding(0));
+        rows.MinimumSize = Size.Empty;
+        rows.Margin = new Padding(0);
+        rows.Visible = expanded;
+        var title = new Label { AutoSize = true, Cursor = Cursors.Hand, Font = new Font(Font.FontFamily, 11.5f, FontStyle.Bold) };
+        string name = "Version " + head[0] + "   " + head[1];
+        title.Text = (expanded ? "\u25BE  " : "\u25B8  ") + name;
+        title.Click += (s, e) =>
+        {
+            rows.Visible = !rows.Visible;
+            title.Text = (rows.Visible ? "\u25BE  " : "\u25B8  ") + name;
+        };
+        panel.Controls.Add(title);
+        panel.Controls.Add(rows);
+        list.Controls.Add(panel);
+        return rows;
+    }
+
+    void AddChange(FlowLayoutPanel rows, string kind, string change, bool tagged)
+    {
+        var labels = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 10, 0, 2) };
+        if (tagged) labels.Controls.Add(Badge("NEW", Color.FromArgb(229, 57, 53)));
+        labels.Controls.Add(Badge(kind, kind == "New" ? Color.FromArgb(46, 125, 50) : kind == "Fixed" ? Color.FromArgb(180, 95, 6)
+            : kind == "Removed" ? Color.FromArgb(110, 110, 120) : Accent));
+        rows.Controls.Add(labels);
+        rows.Controls.Add(new Label { Text = change, AutoSize = true, MaximumSize = new Size(390, 0), ForeColor = text });
+    }
+
+    Label Badge(string label, Color color)
+    {
+        return new Label
+        {
+            Text = label, AutoSize = true, BackColor = color, ForeColor = Color.White, Padding = new Padding(4, 2, 4, 2),
+            Margin = new Padding(0, 0, 6, 0), Font = new Font(Font.FontFamily, 7.5f, FontStyle.Bold)
+        };
+    }
 }

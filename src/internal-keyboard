@@ -18,12 +18,17 @@ import time
 
 APP_ID = "io.github.hafij_bge.ToggleInternalKeyboard"
 APP_NAME = "Toggle Internal Keyboard"
-VERSION = "1.3.3"
+VERSION = "1.4.0"
+# device_count.py and changelog.json: next to this file in the source, /usr/share when installed.
+SHARE = next((d for d in (os.path.dirname(os.path.realpath(__file__)), "/usr/share/toggle-internal-keyboard")
+              if os.path.exists(os.path.join(d, "changelog.json"))), "")
 WATCHDOG_UNIT = "toggle-internal-keyboard-watchdog.service"
 HELPER = os.environ.get("TIK_HELPER", "/usr/libexec/toggle-internal-keyboard/helper")
 SYSFS = os.environ.get("TIK_SYSFS", "/sys/class/input")
 CONFIG_HOME = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
 CONFIG = os.path.join(CONFIG_HOME, "toggle-internal-keyboard", "settings.json")
+COUNT_FILE = os.path.join(CONFIG_HOME, "toggle-internal-keyboard", "device-count.json")
+NEW_TAG_SECONDS = 3 * 24 * 3600
 AUTOSTART = os.path.join(CONFIG_HOME, "autostart", APP_ID + ".desktop")
 
 INTERNAL_NAMES = ("AT Translated Set 2 keyboard", "AT Raw Set 2 keyboard")
@@ -188,6 +193,30 @@ def save_settings(data):
         pass
 
 
+def releases():
+    """The installed version and the three before it, newest first (changelog.json)."""
+    with open(os.path.join(SHARE, "changelog.json"), encoding="utf-8") as f:
+        entries = json.load(f)
+    start = next((i for i, r in enumerate(entries) if r["version"] == VERSION), 0)
+    return entries[start:start + 4]
+
+
+def first_start_of_version(now=None):
+    """True once for every version; stores it and the time from which its changes are tagged NEW."""
+    data = load_settings()
+    if data.get("last_seen_version") == VERSION:
+        return False
+    data["last_seen_version"] = VERSION
+    data["version_seen_at"] = int(time.time() if now is None else now)
+    save_settings(data)
+    return True
+
+
+def show_new_tags(now=None):
+    age = (time.time() if now is None else now) - load_settings().get("version_seen_at", 0)
+    return 0 <= age < NEW_TAG_SECONDS
+
+
 def autostart_state():
     """Return (enabled, minimized) from the login autostart entry."""
     try:
@@ -227,11 +256,19 @@ def gui(argv):
     gi.require_version("Gtk", "4.0")
     gi.require_version("Adw", "1")
     from gi.repository import Adw, Gio, GLib, Gtk
+    sys.path.append(SHARE)
+    import device_count
 
     CSS = b"""
     .kb-off .icon { color: @error_color; }
     .kb-on .icon { color: @accent_color; }
     .big-pill { padding: 12px 40px; font-size: 1.15em; }
+    .wn { color: white; font-size: 0.78em; font-weight: 700; border-radius: 7px; padding: 2px 7px; }
+    .wn-tag { background: #e53935; }
+    .wn-new { background: #2e7d32; }
+    .wn-improved { background: #1967d2; }
+    .wn-fixed { background: #b45f06; }
+    .wn-removed { background: #6e6e78; }
     """
 
     class Window(Adw.ApplicationWindow):
@@ -247,6 +284,7 @@ def gui(argv):
                 self.get_display(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
             menu = Gio.Menu()
+            menu.append("What's New", "app.whatsnew")
             menu.append("About Toggle Internal Keyboard", "app.about")
             menu_btn = Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu,
                                       tooltip_text="Main Menu")
@@ -294,6 +332,12 @@ def gui(argv):
             self.min_row.connect("notify::active", self.on_autostart)
             group.add(self.login_row)
             group.add(self.min_row)
+
+            self.count_row = Adw.SwitchRow(title=device_count.SETTING, subtitle=device_count.SETTING_HINT)
+            self.count_row.set_active(device_count.enabled(COUNT_FILE))
+            self.count_row.connect("notify::active", lambda row, _pspec: device_count.set_enabled(
+                COUNT_FILE, row.get_active()))
+            group.add(self.count_row)
 
             self.others_row = Adw.ActionRow(title="Other keyboards")
             self.others_row.set_subtitle_lines(3)
@@ -442,7 +486,7 @@ def gui(argv):
 
         def do_startup(self):
             Adw.Application.do_startup(self)
-            for name, cb in (("about", self.on_about), ("quit", lambda *_: self.quit())):
+            for name, cb in (("about", self.on_about), ("whatsnew", self.on_whats_new), ("quit", lambda *_: self.quit())):
                 act = Gio.SimpleAction.new(name, None)
                 act.connect("activate", cb)
                 self.add_action(act)
@@ -453,6 +497,10 @@ def gui(argv):
             first = self.get_active_window() is None
             win = self.get_active_window() or Window(self)
             win.present()
+            if first:
+                device_count.start("keyboard-toggle", VERSION, COUNT_FILE)
+            if first and not self.start_minimized and first_start_of_version():
+                self.on_whats_new()
             if first and self.start_minimized:
                 self.start_minimized = False
                 GLib.timeout_add(400, lambda: win.minimize() and False)
@@ -464,6 +512,28 @@ def gui(argv):
             if win and not win.busy:
                 win.refresh()
             return GLib.SOURCE_CONTINUE
+
+        def on_whats_new(self, *_):
+            """One card per release, the latest open."""
+            tags = show_new_tags()
+            page = Adw.PreferencesPage()
+            for i, release in enumerate(releases()):
+                group = Adw.PreferencesGroup()
+                card = Adw.ExpanderRow(title=f"Version {release['version']}", subtitle=release["date"], expanded=i == 0)
+                for kind, text in release["changes"]:
+                    row = Adw.ActionRow(title=GLib.markup_escape_text(text), title_lines=0)
+                    labels = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, valign=Gtk.Align.CENTER)
+                    if tags and i == 0:
+                        labels.append(Gtk.Label(label="NEW", css_classes=["wn", "wn-tag"]))
+                    labels.append(Gtk.Label(label=kind, css_classes=["wn", "wn-" + kind.lower()]))
+                    row.add_prefix(labels)
+                    card.add_row(row)
+                group.add(card)
+                page.add(group)
+            view = Adw.ToolbarView(content=page)
+            view.add_top_bar(Adw.HeaderBar())
+            dialog = Adw.Dialog(title="What's New", content_width=420, content_height=560, child=view)
+            dialog.present(self.get_active_window())
 
         def on_about(self, *_):
             about = Adw.AboutDialog(

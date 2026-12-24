@@ -1,0 +1,15 @@
+[
+  {"version": "1.4.0", "date": "2026-12-24", "changes": [
+    ["New", "The app counts how many devices use it: once a day it sends its version, the system and a code that changes every month, no name and no files. Turn it off with Count this device in the window."],
+    ["New", "What's new: this window opens once after an update. You find it again in the menu."]
+  ]},
+  {"version": "1.3.3", "date": "2026-11-21", "changes": [
+    ["Fixed", "The window, the command line and the stuck-Shift service now always pick the same built-in keyboard."]
+  ]},
+  {"version": "1.3.2", "date": "2026-10-31", "changes": [
+    ["Improved", "The app needs about half the memory: 81 MB instead of 147 MB."]
+  ]},
+  {"version": "1.3.1", "date": "2026-10-26", "changes": [
+    ["New", "About shows the developer, the GitHub link and the licence."]
+  ]}
+]

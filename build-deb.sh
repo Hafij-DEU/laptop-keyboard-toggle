@@ -11,6 +11,8 @@ trap 'rm -rf "$STAGE"' EXIT
 
 install -Dm755 src/internal-keyboard "$STAGE/usr/bin/internal-keyboard"
 install -Dm755 src/helper "$STAGE/usr/libexec/$PKG/helper"
+install -Dm644 src/device_count.py "$STAGE/usr/share/$PKG/device_count.py"
+install -Dm644 src/changelog.json "$STAGE/usr/share/$PKG/changelog.json"
 install -Dm755 src/watchdog "$STAGE/usr/libexec/$PKG/watchdog"
 install -Dm644 data/$PKG-watchdog.service "$STAGE/usr/lib/systemd/system/$PKG-watchdog.service"
 install -Dm644 data/$ID.desktop "$STAGE/usr/share/applications/$ID.desktop"

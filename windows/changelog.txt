@@ -1,0 +1,5 @@
+# 1.4.0 2026-12-24
+New: ShiftFix counts how many devices use it: once a day it sends its version, the system and a code that changes every month, no name and no files. Turn it off with Count this device in the tray menu.
+New: What's new: this window opens once after an update. You find it again in the tray menu.
+# 1.3.0 2026-10-26
+New: First version for Windows: releases a stuck Shift key, shows a notification and starts with Windows.

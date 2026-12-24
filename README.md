@@ -104,12 +104,12 @@ Removing the package stops and disables the watchdog service. Any keyboard you t
 
 ## Windows (ShiftFix)
 
-`ShiftFix.exe` is the stuck-Shift watchdog for Windows: a 13 KB tray app with nothing to install.
+`ShiftFix.exe` is the stuck-Shift watchdog for Windows: a small tray app with nothing to install.
 
 - **Stuck Shift fix:** twice a second it checks whether Windows still reports Left or Right Shift as held. If Shift has been down for 4 seconds and no key has been pressed in that time, it sends a Shift release and shows a notification. A Shift you really hold auto-repeats, so it is left alone.
 - **Stuck again within a minute:** it releases Shift again and warns that the key may be faulty.
 - **Starts with Windows:** turned on at the first run. Switch it off in the tray menu.
-- **Tray menu:** auto-fix on/off (or double-click the icon), **Release Shift now**, **Start with Windows**, open the log (`%LOCALAPPDATA%\ShiftFix\log.txt`).
+- **Tray menu:** auto-fix on/off (or double-click the icon), **Release Shift now**, **Start with Windows**, **Count this device**, **What's new**, open the log (`%LOCALAPPDATA%\ShiftFix\log.txt`).
 
 ### Install
 
@@ -128,6 +128,10 @@ It uses the C# compiler that ships with Windows (.NET Framework 4), so nothing e
 
 - **No keyboard on/off toggle.** Windows can't turn off a built-in PS/2 keyboard without restarting, so ShiftFix only releases Shift.
 - **Admin windows:** while a window running as administrator is in front, Windows may block the release. Click another window, or use **Release Shift now**.
+
+## Privacy
+
+Once a day the app tells the developer that one more device uses it, so the number of users is known. It sends four things: the app's name, its version, the system and a code. The code is a hash of the app, the month and the device's own machine number, so it cannot be turned back into a device and is a different one every month. No name, account, file or address is sent or stored. A new device waits 24 hours before the first time. Turn it off with **Count this device** in the window (Linux) or the tray menu (Windows).
 
 ## License
 

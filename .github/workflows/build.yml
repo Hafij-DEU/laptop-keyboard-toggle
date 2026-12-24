@@ -1,0 +1,38 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build ShiftFix.exe
+        shell: powershell
+        run: windows/build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ShiftFix
+          path: windows/ShiftFix.exe
+
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test and build the .deb
+        run: |
+          pip install --break-system-packages pytest
+          python3 -m pytest -q tests
+          ./build-deb.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb
+          path: dist/*.deb
